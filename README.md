@@ -1,0 +1,16 @@
+# Job Tracker
+
+Android companion app for tracking job applications, deadlines, exams, documents, and applying faster on Teletalk portals.
+
+## Key Features (v3.1)
+- **Built-in Job Browser** — Multi-tab Chromium WebView (up to 10 tabs), Desktop mode, bookmarks & history, find-in-page, downloads manager (HTTP, `blob:`, `data:`), and one-tap job saving.
+- **Teletalk Auto-fill** — Embedded auto-fill engine with multiple applicant profiles, photo & signature support, JSON import/export, and User ID / fee SMS status tracking.
+- **Personal Vault & Deadlines** — Categorized document vault with drag-to-reorder tiles, exam mark tracking, live countdown badges, and reboot-safe deadline reminder alerts.
+- **Google Drive Sync & Themes** — Private automatic cloud backup/restore (`appDataFolder`), custom themes, Monet dynamic colors, and Light/Dark/System modes.
+- **Onboarding & Permissions Preview** — First-launch 4-page feature showcase with a transparent permissions window (replay anytime from **Profile → Preview & Permissions · v3.1**).
+
+## Automatic Builds & Releases
+This repository builds directly from the source files (no zip uploads needed):
+1. Update `versionCode` and `versionName` in `app/build.gradle.kts` when releasing a new version.
+2. Push or commit changes to `main`.
+3. GitHub Actions automatically builds **`JobTracker-v<version>.apk`** and publishes it to the **Releases** tab (and as an Actions artifact).

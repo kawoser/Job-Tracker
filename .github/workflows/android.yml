@@ -1,29 +1,67 @@
 name: Build JobTracker Android APK
+
 on:
   push:
     branches: [ main, master ]
   workflow_dispatch:
+
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Unzip project
-        run: unzip -q JobTracker.zip
-      - uses: actions/setup-java@v4
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Read app version
+        id: version
+        run: |
+          VER=$(grep -oE 'versionName\s*=\s*"[^"]+"' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          CODE=$(grep -oE 'versionCode\s*=\s*[0-9]+' app/build.gradle.kts | head -n1 | grep -oE '[0-9]+')
+          echo "name=${VER}" >> "$GITHUB_OUTPUT"
+          echo "code=${CODE}" >> "$GITHUB_OUTPUT"
+          echo "Detected version: ${VER} (code ${CODE})"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
-      - name: Accept SDK licenses
+
+      - name: Accept Android SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
-      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.7
-          build-root-directory: JobTracker
-      - name: Build debug APK
-        working-directory: JobTracker
+
+      - name: Build APK
         run: gradle assembleDebug --no-daemon
-      - uses: actions/upload-artifact@v4
+
+      - name: Prepare versioned APK
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk "dist/JobTracker-v${{ steps.version.outputs.name }}.apk"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
         with:
-          name: JobTracker-APK
-          path: JobTracker/app/build/outputs/apk/debug/*.apk
+          name: JobTracker-v${{ steps.version.outputs.name }}-APK
+          path: dist/JobTracker-v${{ steps.version.outputs.name }}.apk
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.name }}
+          name: Job Tracker v${{ steps.version.outputs.name }}
+          body: |
+            Automated build of **Job Tracker v${{ steps.version.outputs.name }}** (`versionCode ${{ steps.version.outputs.code }}`).
+
+            Download **`JobTracker-v${{ steps.version.outputs.name }}.apk`** below to install or update directly on Android.
+          files: dist/JobTracker-v${{ steps.version.outputs.name }}.apk
+          fail_on_unmatched_files: true
+          make_latest: "true"

@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- briefcase handle -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M46,46 L46,40 Q46,36 50,36 L58,36 Q62,36 62,40 L62,46"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- briefcase body -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M36,46 L72,46 Q76,46 76,50 L76,72 Q76,76 72,76 L36,76 Q32,76 32,72 L32,50 Q32,46 36,46 Z" />
+    <!-- divider line -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M32,60 L76,60"
+        android:strokeColor="#FF4527A0"
+        android:strokeWidth="2.5" />
+    <!-- clasp -->
+    <path
+        android:fillColor="#FFFFB300"
+        android:pathData="M49,56 L59,56 L59,64 L49,64 Z" />
+    <!-- check badge -->
+    <path
+        android:fillColor="#FF00C853"
+        android:pathData="M72,63 A9,9 0 1,1 72,81 A9,9 0 1,1 72,63 Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.5" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M67.5,72 L70.8,75.3 L76.5,69"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>
