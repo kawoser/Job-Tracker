@@ -108,3 +108,10 @@
     } catch (e) {}
   }, true);
 })();
+
+;(function(){if(window.__jtPost)return;window.__jtPost=1;
+function rec(f,s){try{if(!f||String(f.method).toLowerCase()!=='post')return;var d=new FormData(f);
+if(s&&s.name)d.append(s.name,s.value);var p=new URLSearchParams();d.forEach(function(v,k){if(typeof v==='string')p.append(k,v)});
+JTDl.onPost(new URL(f.getAttribute('action')||location.href,location.href).href,p.toString())}catch(e){}}
+document.addEventListener('submit',function(e){rec(e.target,e.submitter)},true);
+var o=HTMLFormElement.prototype.submit;HTMLFormElement.prototype.submit=function(){rec(this);return o.call(this)};})();
