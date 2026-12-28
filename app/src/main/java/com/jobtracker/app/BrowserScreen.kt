@@ -257,20 +257,17 @@ fun BrowserPage(
                             Text(result ?: "", fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
                         }
                     }
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = result == null && onTeletalk && tab?.loading == false,
-                        enter = JvMotion.overlayEnter, exit = JvMotion.overlayExit
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(20.dp), color = cs.primary, contentColor = cs.onPrimary,
-                            shadowElevation = 8.dp, modifier = Modifier.clickable { doFill() }
-                        ) {
-                            Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(JvIcons.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Teletalk page · Auto-fill", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            }
+                    val hp = remember { ctx.getSharedPreferences("hints", 0) }
+                    var hint by remember { mutableStateOf(false) }
+                    LaunchedEffect(onTeletalk) {
+                        if (onTeletalk && !hp.getBoolean("autofill", false)) {
+                            hp.edit().putBoolean("autofill", true).apply()
+                            hint = true; delay(6000); hint = false
                         }
+                    }
+                    if (hint && result == null) Surface(shape = RoundedCornerShape(16.dp), color = cs.inverseSurface,
+                        contentColor = cs.inverseOnSurface, modifier = Modifier.clickable { hint = false }) {
+                        Text("Tap the Auto-fill button below to fill this form ↓", fontSize = 13.sp, modifier = Modifier.padding(14.dp))
                     }
                 }
             }

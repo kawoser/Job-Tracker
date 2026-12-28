@@ -504,6 +504,14 @@ object BrowserState {
 
     /** Chrome-style downloads: normal links, blob: files made by the page (PDF generators) and data: files. */
     fun download(url: String, ua: String?, contentDisposition: String?, mime: String?, tab: BrowserTab? = null) {
+        val name = if (url.startsWith("http", true)) Downloads.cleanName(URLUtil.guessFileName(url, contentDisposition, mime), mime ?: "") else "a file from this page"
+        pendingDownload = PendingDownload(name) { startDownload(url, ua, contentDisposition, mime, tab) }
+    }
+
+    var pendingDownload by androidx.compose.runtime.mutableStateOf<PendingDownload?>(null)
+    @Volatile private var lastPost: Pair<String, String>? = null
+
+    private fun startDownload(url: String, ua: String?, contentDisposition: String?, mime: String?, tab: BrowserTab?) {
         val t = tab ?: active
         when {
             url.startsWith("blob:", ignoreCase = true) -> {
@@ -524,7 +532,7 @@ object BrowserState {
             // lets the download progress show in the status bar
             androidx.core.app.ActivityCompat.requestPermissions(act, arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 41)
         }
-        Downloads.startHttp(url, ua, contentDisposition, mime, active?.url)
+        Downloads.startHttp(url, ua, contentDisposition, mime, active?.url, lastPost?.takeIf { it.first == url }?.second)
     }
 
     /** A blob: URL only exists inside the page, so the page itself reads it and hands the bytes to the app. */
@@ -691,6 +699,9 @@ object BrowserState {
         fun onFail(token: String, msg: String?) { failBlob(token, msg) }
 
         @JavascriptInterface
+        fun onPost(url: String, body: String) { lastPost = url to body }
+
+        @JavascriptInterface
         fun print() { main.post { if (tab.id == activeId) printPage(tab) } }
     }
 
@@ -821,4 +832,19 @@ object BrowserState {
         history.clear()
         historyFile().delete()
     }
+}
+
+class PendingDownload(val name: String, val start: () -> Unit)
+
+@androidx.compose.runtime.Composable
+fun DownloadConfirm() {
+    val p = BrowserState.pendingDownload ?: return
+    fun close() { BrowserState.pendingDownload = null }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = { close() },
+        title = { androidx.compose.material3.Text("Download file?") },
+        text = { androidx.compose.material3.Text(p.name) },
+        confirmButton = { androidx.compose.material3.TextButton({ close(); p.start() }) { androidx.compose.material3.Text("Download") } },
+        dismissButton = { androidx.compose.material3.TextButton({ close() }) { androidx.compose.material3.Text("Cancel") } }
+    )
 }

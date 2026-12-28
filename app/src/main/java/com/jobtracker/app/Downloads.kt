@@ -266,7 +266,13 @@ object Downloads {
     }
 
     /** Saves a file that the page produced itself (blob / data URL). Returns null if it could not be written. */
-    fun saveBytes(bytes: ByteArray, name: String, mime: String): DownloadItem? {
+    private fun pdfName(n: String) = n.replace(Regex("\\.(html?|bin|pdf)$", RegexOption.IGNORE_CASE), "") + ".pdf"
+
+    fun saveBytes(rawBytes: ByteArray, rawName: String, rawMime: String): DownloadItem? {
+        val bytes = rawBytes
+        val isPdf = bytes.size > 4 && String(bytes, 0, 4) == "%PDF"
+        val name = if (isPdf) pdfName(rawName) else rawName
+        val mime = if (isPdf) "application/pdf" else rawMime
         val sink = openSink(name, mime) ?: return null
         return try {
             sink.out.write(bytes)
@@ -289,7 +295,7 @@ object Downloads {
     // ---------------------------------------------------------------- network downloads
 
     /** Starts a normal web download with a progress notification. Works with logged-in sessions (cookies). */
-    fun startHttp(url: String, ua: String?, contentDisposition: String?, mime: String?, referer: String?) {
+    fun startHttp(url: String, ua: String?, contentDisposition: String?, mime: String?, referer: String?, post: String? = null) {
         val ad = ActiveDownload(UUID.randomUUID().toString(), cleanName(URLUtil.guessFileName(url, contentDisposition, mime), mime ?: ""))
         main.post {
             active.add(ad)
@@ -297,12 +303,12 @@ object Downloads {
             pushProgress(true)
             Toast.makeText(app, "Downloading ${ad.name}", Toast.LENGTH_SHORT).show()
         }
-        Thread { runHttp(ad, url, ua, contentDisposition, mime, referer) }.start()
+        Thread { runHttp(ad, url, ua, contentDisposition, mime, referer, post) }.start()
     }
 
     fun cancel(a: ActiveDownload) { a.cancelled = true }
 
-    private fun connect(start: String, ua: String?, referer: String?): HttpURLConnection {
+    private fun connect(start: String, ua: String?, referer: String?, post: String? = null): HttpURLConnection {
         var url = start
         for (i in 0..6) {
             val c = URL(url).openConnection() as HttpURLConnection
@@ -312,6 +318,11 @@ object Downloads {
             if (!ua.isNullOrBlank()) c.setRequestProperty("User-Agent", ua)
             if (!referer.isNullOrBlank()) c.setRequestProperty("Referer", referer)
             CookieManager.getInstance().getCookie(url)?.let { c.setRequestProperty("Cookie", it) }
+            if (i == 0 && post != null) {
+                c.requestMethod = "POST"; c.doOutput = true
+                c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+                c.outputStream.use { it.write(post.toByteArray()) }
+            }
             val code = c.responseCode
             if (code in 300..399) {
                 val loc = c.getHeaderField("Location")
@@ -326,19 +337,27 @@ object Downloads {
         throw IOException("Too many redirects")
     }
 
-    private fun runHttp(ad: ActiveDownload, url: String, ua: String?, cd: String?, mime: String?, referer: String?) {
+    private fun runHttp(ad: ActiveDownload, url: String, ua: String?, cd: String?, mime: String?, referer: String?, post: String? = null) {
         var sink: Sink? = null
         try {
-            val c = connect(url, ua, referer)
-            val type = c.contentType?.substringBefore(';')?.trim()?.takeIf { it.isNotBlank() }
+            val c = connect(url, ua, referer, post)
+            var type = c.contentType?.substringBefore(';')?.trim()?.takeIf { it.isNotBlank() }
                 ?: mime?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
             val header = c.getHeaderField("Content-Disposition") ?: cd
-            val name = cleanName(URLUtil.guessFileName(c.url.toString(), header, type), type)
+            var name = cleanName(URLUtil.guessFileName(c.url.toString(), header, type), type)
+            val body = c.inputStream.buffered()
+            body.mark(8)
+            val head = ByteArray(4); val got = body.read(head); body.reset()
+            if (got == 4 && String(head) == "%PDF") {
+                type = "application/pdf"; name = pdfName(name)
+            } else if (type == "text/html" && listOfNotNull(mime, url, header).any { it.contains("pdf", true) }) {
+                throw IOException("The site sent a web page, not a PDF. Reload the page and try again")
+            }
             main.post { ad.name = name }
             ad.total = c.contentLengthLong
             val s = openSink(name, type) ?: throw IOException("Can't create the file")
             sink = s
-            c.inputStream.use { input ->
+            body.use { input ->
                 val buf = ByteArray(32 * 1024)
                 while (true) {
                     if (ad.cancelled) throw CancelledException()

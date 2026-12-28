@@ -305,6 +305,7 @@ fun App(
             openGroup != null -> vaultGroupTitle(openGroup ?: "", vault)
             else -> "Personal Vault"
         }
+        5 -> "Govt Jobs"
         else -> "Profile"
     }
 
@@ -316,7 +317,7 @@ fun App(
         tab == 3 && openGroup != null -> ({ openGroup = null })
         else -> null
     }
-    val dockTabs = listOf(0, 1, 3, 4)
+    val dockTabs = listOf(0, 1, 5, 3, 4)
 
     // "+" button: Job Information list (add job) and Personal Vault list (add document)
     val listMode = (tab == 1 && formJob == null && previewJob == null) || (tab == 3 && formVault == null)
@@ -407,6 +408,10 @@ fun App(
                             )
                         }
                     )
+                    5 -> GovtJobsPage(
+                        onOpen = { u -> BrowserState.openUrl(u); select(2) },
+                        onSave = { title, u -> previewJob = null; formJob = Job(title = title, url = u); select(1) }
+                    )
                     2 -> BrowserPage(
                         jobs = jobs,
                         onExit = {
@@ -484,6 +489,8 @@ fun App(
                     )
                 }
             }
+
+            DownloadConfirm()
 
             // Temporary "Undo" toast after a delete
             UndoToastHost(
@@ -612,6 +619,7 @@ fun FloatingDock(selected: Int, onSelect: (Int) -> Unit) {
     val items = listOf(
         DockItem("Dashboard", PhIcons.HouseLine),
         DockItem("Job Information", PhIcons.Briefcase),
+        DockItem("Govt Jobs", Icons.Default.Search),
         DockItem("Personal Vault", PhIcons.Bookmarks),
         DockItem("Profile", PhIcons.UserCircle)
     )
