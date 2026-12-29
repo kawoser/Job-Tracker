@@ -132,6 +132,19 @@ object Prefs {
     fun onboardingDone(ctx: Context): Boolean = sp(ctx).getBoolean("onboarding_v31_done", false)
 
     fun setOnboardingDone(ctx: Context, done: Boolean) = sp(ctx).edit().putBoolean("onboarding_v31_done", done).apply()
+
+    // 3.3: Smart updates (automatic update check at first app opening alongside Drive sync)
+    fun smartUpdates(ctx: Context): Boolean = sp(ctx).getBoolean("smart_updates_enabled", true)
+
+    fun setSmartUpdates(ctx: Context, enabled: Boolean) = sp(ctx).edit().putBoolean("smart_updates_enabled", enabled).apply()
+
+    fun lastUpdateCheck(ctx: Context): Long = sp(ctx).getLong("update_last_check", 0L)
+
+    fun setLastUpdateCheck(ctx: Context, millis: Long) = sp(ctx).edit().putLong("update_last_check", millis).apply()
+
+    fun lastLatestTag(ctx: Context): String = sp(ctx).getString("update_latest_tag", "") ?: ""
+
+    fun setLastLatestTag(ctx: Context, tag: String) = sp(ctx).edit().putString("update_latest_tag", tag).apply()
 }
 
 /**

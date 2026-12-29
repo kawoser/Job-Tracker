@@ -1,14 +1,36 @@
 package com.jobtracker.app
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -47,19 +69,25 @@ private fun parse(json: String): List<Org> {
 
 private fun JSONObject.text(k: String) = if (isNull(k)) "" else optString(k)
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GovtJobsPage(onOpen: (String) -> Unit, onSave: (String, String) -> Unit) {
     val ctx = LocalContext.current
+    val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()
+    val cs = MaterialTheme.colorScheme
     var orgs by remember { mutableStateOf(listOf<Org>()) }
     var query by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("Loading…") }
+    var isRefreshing by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf("") }
     var picked by remember { mutableStateOf<Pair<Post, JSONObject?>?>(null) }
     val cache = remember { File(ctx.filesDir, "govt_jobs.json") }
+    val pullState = rememberPullToRefreshState()
 
-    fun load() = scope.launch {
-        status = "Loading…"
+    fun load(fromPull: Boolean = false) = scope.launch {
+        if (fromPull) isRefreshing = true
+        else if (orgs.isEmpty()) status = "Loading…"
         status = try {
             orgs = withContext(Dispatchers.IO) {
                 val body = get("$API/org-list?page=1&limit=500")
@@ -69,34 +97,201 @@ fun GovtJobsPage(onOpen: (String) -> Unit, onSave: (String, String) -> Unit) {
         } catch (e: Exception) {
             if (orgs.isEmpty()) orgs = runCatching { parse(cache.readText()) }.getOrDefault(emptyList())
             (if (orgs.isEmpty()) "Couldn’t load" else "Showing saved list") + " (${e.message})"
+        } finally {
+            isRefreshing = false
         }
     }
-    LaunchedEffect(Unit) { load() }
+    LaunchedEffect(Unit) { load(fromPull = false) }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("Search") }, singleLine = true)
-        Row {
-            TextButton({ load() }) { Text("Refresh") }
-            TextButton({ onOpen(PAGE) }) { Text("Open website") }
+    val q = query.trim()
+    val shown = orgs.filter { o ->
+        q.isEmpty() || o.name.contains(q, true) || o.posts.any { it.title.contains(q, true) }
+    }
+
+    Column(Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp, top = 16.dp)) {
+        // ---- Same themed search bar style as Job Information ----
+        OutlineBox(Modifier.fillMaxWidth(), 28.dp, borderColor = cs.primary.copy(alpha = 0.55f)) {
+            TextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("Search organization or job title") },
+                leadingIcon = { Icon(PhIcons.MagnifyingGlass, contentDescription = null, modifier = Modifier.size(24.dp)) },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { query = "" }) { Icon(Icons.Default.Close, contentDescription = "Clear") }
+                    }
+                },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
+                colors = TextFieldDefaults.colors(
+                    focusedTextColor = cs.onSurface,
+                    unfocusedTextColor = cs.onSurface,
+                    focusedContainerColor = Color.Transparent,
+                    unfocusedContainerColor = Color.Transparent,
+                    cursorColor = cs.primary,
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                    focusedLeadingIconColor = cs.primary,
+                    unfocusedLeadingIconColor = cs.primary,
+                    focusedTrailingIconColor = cs.onSurface,
+                    unfocusedTrailingIconColor = cs.onSurface,
+                    focusedPlaceholderColor = cs.onSurfaceVariant,
+                    unfocusedPlaceholderColor = cs.onSurfaceVariant
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
         }
-        if (status.isNotEmpty()) Text(status)
-        val shown = orgs.filter { o -> o.name.contains(query, true) || o.posts.any { it.title.contains(query, true) } }
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(shown) { o ->
-                ElevatedCard(Modifier.fillMaxWidth().clickable { expanded = if (expanded == o.name) "" else o.name }) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text(o.name, style = MaterialTheme.typography.titleMedium)
-                        Text("Openings: ${o.posts.size}", color = MaterialTheme.colorScheme.primary)
-                        if (expanded == o.name) o.posts.forEach { p ->
-                            TextButton({
-                                picked = p to null
-                                scope.launch {
-                                    val d = withContext(Dispatchers.IO) {
-                                        runCatching { JSONObject(get("$API/public-details?id=${p.id}")).getJSONObject("details") }.getOrNull()
+
+        if (status.isNotEmpty()) {
+            Text(
+                status,
+                fontSize = 12.sp,
+                color = cs.onSurfaceVariant,
+                modifier = Modifier.padding(top = 8.dp, start = 4.dp, end = 4.dp)
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = { load(fromPull = true) },
+            state = pullState,
+            modifier = Modifier.fillMaxSize(),
+            indicator = {
+                PullToRefreshDefaults.Indicator(
+                    state = pullState,
+                    isRefreshing = isRefreshing,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                    containerColor = cs.surfaceContainerHigh,
+                    color = cs.primary
+                )
+            }
+        ) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(bottom = LocalDockSpace.current + 16.dp)
+            ) {
+                if (shown.isEmpty()) {
+                    item(key = "empty") {
+                        Box(
+                            Modifier.fillParentMaxHeight(0.75f).fillMaxWidth(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                when {
+                                    status == "Loading…" || isRefreshing -> "Loading government jobs…"
+                                    q.isNotEmpty() -> "No jobs match “$q”."
+                                    orgs.isEmpty() -> "Pull down to refresh."
+                                    else -> "No openings found."
+                                },
+                                color = cs.onSurfaceVariant,
+                                fontSize = 14.sp
+                            )
+                        }
+                    }
+                } else {
+                    itemsIndexed(shown, key = { idx, o -> "${idx}_${o.name}" }) { i, o ->
+                        val isExpanded = expanded == o.name
+                        val arrowRotation by animateFloatAsState(
+                            targetValue = if (isExpanded) 180f else 0f,
+                            animationSpec = tween(220),
+                            label = "expandArrow"
+                        )
+                        val accent = jvTint(i)
+                        // Exact same GBox rotating tinted tile style & theme support as Job Information
+                        GBox(
+                            index = i,
+                            modifier = Modifier.fillMaxWidth().animateItem(),
+                            onClick = { expanded = if (isExpanded) "" else o.name }
+                        ) {
+                            Column(
+                                Modifier.fillMaxWidth()
+                                    .padding(start = 14.dp, top = 12.dp, end = 12.dp, bottom = 12.dp)
+                            ) {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text(
+                                            o.name,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 16.sp,
+                                            color = tileText,
+                                            lineHeight = 21.sp
+                                        )
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            "${o.posts.size} ${if (o.posts.size == 1) "opening" else "openings"}",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = accent
+                                        )
                                     }
-                                    if (picked?.first == p) picked = p to (d ?: JSONObject())
+                                    Box(
+                                        Modifier.size(32.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(accent.copy(alpha = 0.14f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            Icons.Default.KeyboardArrowDown,
+                                            contentDescription = if (isExpanded) "Collapse" else "Expand",
+                                            tint = accent,
+                                            modifier = Modifier.size(20.dp).graphicsLayer { rotationZ = arrowRotation }
+                                        )
+                                    }
                                 }
-                            }) { Text(p.title) }
+                                AnimatedVisibility(
+                                    visible = isExpanded,
+                                    enter = JvMotion.expandEnter,
+                                    exit = JvMotion.collapseExit
+                                ) {
+                                    Column(Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        HorizontalDivider(color = accent.copy(alpha = 0.22f), thickness = 1.dp)
+                                        o.posts.forEach { p ->
+                                            Row(
+                                                Modifier.fillMaxWidth()
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(cs.surface.copy(alpha = 0.55f))
+                                                    .clickable {
+                                                        picked = p to null
+                                                        scope.launch {
+                                                            val d = withContext(Dispatchers.IO) {
+                                                                runCatching {
+                                                                    JSONObject(get("$API/public-details?id=${p.id}")).getJSONObject("details")
+                                                                }.getOrNull()
+                                                            }
+                                                            if (picked?.first == p) picked = p to (d ?: JSONObject())
+                                                        }
+                                                    }
+                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    p.title,
+                                                    color = tileText,
+                                                    fontSize = 14.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                                Icon(
+                                                    PhIcons.CaretRight,
+                                                    contentDescription = null,
+                                                    tint = accent,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -110,19 +305,39 @@ fun GovtJobsPage(onOpen: (String) -> Unit, onSave: (String, String) -> Unit) {
         val site = d?.text("application_site").orEmpty().let { if (it.isEmpty()) PAGE else if (it.startsWith("http")) it else "https://$it" }
         AlertDialog(
             onDismissRequest = { picked = null },
-            title = { Text(p.title) },
+            title = { Text(p.title, fontWeight = FontWeight.Bold) },
             text = {
-                Column {
-                    if (d == null) Text("Loading details…") else {
-                        Text("Vacancy: " + d.text("vacancy").ifEmpty { "Not given" })
-                        Text("Deadline: " + d.text("deadline_date").take(10).ifEmpty { "Not given" })
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (d == null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = cs.primary)
+                            Text("Loading details…", color = cs.onSurfaceVariant, fontSize = 13.sp)
+                        }
+                    } else {
+                        Text("Vacancy: " + d.text("vacancy").ifEmpty { "Not given" }, fontSize = 14.sp)
+                        Text("Deadline: " + d.text("deadline_date").take(10).ifEmpty { "Not given" }, fontSize = 14.sp)
                     }
-                    if (circular.isNotEmpty()) TextButton({ picked = null; BrowserState.download(circular, null, null, "application/pdf") }) { Text("Download circular") }
-                    TextButton({ picked = null; onSave(p.title, site) }) { Text("Save to Job Information") }
+                    if (circular.isNotEmpty()) {
+                        JvOutlinedButton(
+                            onClick = { picked = null; BrowserState.download(circular, null, null, "application/pdf") },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Download circular") }
+                    }
+                    JvOutlinedButton(
+                        onClick = { picked = null; onSave(p.title, site) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Save to Job Information") }
                 }
             },
-            confirmButton = { TextButton({ picked = null; onOpen(site) }) { Text("Apply") } },
-            dismissButton = { TextButton({ picked = null }) { Text("Close") } }
+            confirmButton = {
+                JvButton(onClick = { picked = null; onOpen(site) }) { Text("Apply", modifier = Modifier.padding(horizontal = 8.dp)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { picked = null }) { Text("Close") }
+            }
         )
     }
 }

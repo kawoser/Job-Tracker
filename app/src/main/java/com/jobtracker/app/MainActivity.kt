@@ -222,14 +222,23 @@ fun App(
     var previewJob by remember { mutableStateOf<Job?>(null) }
     var formVault by remember { mutableStateOf<VaultItem?>(null) }
     var openGroup by remember { mutableStateOf<String?>(null) }
+    var profileSub by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) { Alerts.rescheduleAll(ctx) }
 
     // First open of the app: back up / synchronize with Google Drive in the background; the app stays fully usable.
+    // Simultaneously check for app updates if Smart updates is enabled.
     LaunchedEffect(Unit) {
         if (!SyncState.autoChecked) {
             SyncState.autoChecked = true
             if (SyncState.canAutoSync(ctx)) SyncService.start(ctx, "backup", auto = true)
+        }
+        if (!Updater.autoChecked) {
+            Updater.autoChecked = true
+            Updater.hydrateCache(ctx)
+            if (Prefs.smartUpdates(ctx)) {
+                launch { Updater.checkForUpdates(ctx, fromSmartLaunch = true) }
+            }
         }
     }
 
@@ -260,6 +269,7 @@ fun App(
     // The system back button returns to the previous page / sub-page before it ever exits the app.
     val canGoBack = (tab == 1 && (formJob != null || previewJob != null)) ||
         (tab == 3 && (formVault != null || openGroup != null)) ||
+        (tab == 4 && profileSub != null) ||
         tabHistory.size > 1
     BackHandler(enabled = canGoBack) {
         when {
@@ -267,6 +277,8 @@ fun App(
             tab == 1 && previewJob != null -> previewJob = null
             tab == 3 && formVault != null -> formVault = null
             tab == 3 && openGroup != null -> openGroup = null
+            tab == 4 && profileSub == "history" -> profileSub = "updates"
+            tab == 4 && profileSub != null -> profileSub = null
             else -> {
                 tabHistory.removeAt(tabHistory.lastIndex)
                 tab = tabHistory.last()
@@ -306,7 +318,11 @@ fun App(
             else -> "Personal Vault"
         }
         5 -> "Govt Jobs"
-        else -> "Profile"
+        else -> when (profileSub) {
+            "updates" -> "Updates"
+            "history" -> "Update History"
+            else -> "Profile"
+        }
     }
 
     // Back arrow at the far left of the top bar for sub-pages (same steps as the system back button)
@@ -315,15 +331,18 @@ fun App(
         tab == 1 && previewJob != null -> ({ previewJob = null })
         tab == 3 && formVault != null -> ({ formVault = null })
         tab == 3 && openGroup != null -> ({ openGroup = null })
+        tab == 4 && profileSub == "history" -> ({ profileSub = "updates" })
+        tab == 4 && profileSub != null -> ({ profileSub = null })
         else -> null
     }
     val dockTabs = listOf(0, 1, 5, 3, 4)
 
     // "+" button: Job Information list (add job) and Personal Vault list (add document)
     val listMode = (tab == 1 && formJob == null && previewJob == null) || (tab == 3 && formVault == null)
+    val extendsUnderDock = listMode || tab == 5
     val dockSpace = 88.dp
-    val pageBottom by animateDpAsState(if (tab == 2 || listMode) 0.dp else dockSpace, snap(), label = "pageBottom")
-    val hideBars = bars.hidden && (tab == 1 || tab == 3)
+    val pageBottom by animateDpAsState(if (tab == 2 || extendsUnderDock) 0.dp else dockSpace, snap(), label = "pageBottom")
+    val hideBars = bars.hidden && (tab == 1 || tab == 3 || tab == 5)
 
     Scaffold(
         contentWindowInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout),
@@ -471,12 +490,14 @@ fun App(
                         mode = mode,
                         onTheme = onTheme,
                         onMode = onMode,
-                        onShowOnboarding = onShowOnboarding
+                        onShowOnboarding = onShowOnboarding,
+                        subPage = profileSub,
+                        onSubPage = { profileSub = it }
                     )
                 }
             }
 
-            // Floating dock (hides while Job Information / Personal Vault scroll)
+            // Floating dock (hides while Job Information / Govt Jobs / Personal Vault scroll)
             Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
                 AnimatedVisibility(
                     visible = tab != 2 && !hideBars,
@@ -491,6 +512,7 @@ fun App(
             }
 
             DownloadConfirm()
+            UpdateAvailableDialog(onOpenInBrowser = { u -> BrowserState.openUrl(u); select(2) })
 
             // Temporary "Undo" toast after a delete
             UndoToastHost(
@@ -619,7 +641,7 @@ fun FloatingDock(selected: Int, onSelect: (Int) -> Unit) {
     val items = listOf(
         DockItem("Dashboard", PhIcons.HouseLine),
         DockItem("Job Information", PhIcons.Briefcase),
-        DockItem("Govt Jobs", Icons.Default.Search),
+        DockItem("Govt Jobs", PhIcons.Drone),
         DockItem("Personal Vault", PhIcons.Bookmarks),
         DockItem("Profile", PhIcons.UserCircle)
     )

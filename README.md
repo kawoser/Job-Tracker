@@ -2,12 +2,13 @@
 
 Android companion app for tracking job applications, deadlines, exams, documents, and applying faster on Teletalk portals.
 
-## Key Features (v3.1)
+## Key Features (v3.3)
 - **Built-in Job Browser** — Multi-tab Chromium WebView (up to 10 tabs), Desktop mode, bookmarks & history, find-in-page, downloads manager (HTTP, `blob:`, `data:`), and one-tap job saving.
+- **Govt Jobs Explorer** — Live Teletalk govt jobs browser with pull-to-refresh, themed tinted cards, smooth auto-hiding floating dock on scroll, and Phosphor duotone drone icon.
 - **Teletalk Auto-fill** — Embedded auto-fill engine with multiple applicant profiles, photo & signature support, JSON import/export, and User ID / fee SMS status tracking.
 - **Personal Vault & Deadlines** — Categorized document vault with drag-to-reorder tiles, exam mark tracking, live countdown badges, and reboot-safe deadline reminder alerts.
-- **Google Drive Sync & Themes** — Private automatic cloud backup/restore (`appDataFolder`), custom themes, Monet dynamic colors, and Light/Dark/System modes.
-- **Onboarding & Permissions Preview** — First-launch 4-page feature showcase with a transparent permissions window (replay anytime from **Profile → Preview & Permissions · v3.1**).
+- **Google Drive Sync, Themes & Updates** — Private automatic cloud backup/restore (`appDataFolder`), tappable **Themes** picker (Monet + presets + Light/Dark/System), and **Updates** hub with Update Status, manual Check for updates, animated **Smart updates** toggle (checks simultaneously with Drive backup on launch), and Update History.
+- **Onboarding & Permissions Preview** — First-launch 4-page feature showcase with a transparent permissions window (replay anytime from **Profile → Preview & Permissions · v3.3**).
 
 ## Automatic Builds & Releases
 This repository builds directly from the source files (no zip uploads needed):
