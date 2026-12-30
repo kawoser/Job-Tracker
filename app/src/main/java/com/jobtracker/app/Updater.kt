@@ -7,6 +7,8 @@ import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.text.Html
+import android.util.Xml
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -32,7 +34,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import org.xmlpull.v1.XmlPullParser
 import java.io.File
+import java.io.StringReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
@@ -77,11 +81,15 @@ data class UpdateUi(
 object Updater {
     private const val OWNER = "kawoser"
     private const val REPO = "Job-Tracker"
-    private const val LATEST_API = "https://api.github.com/repos/$OWNER/$REPO/releases/latest"
-    private const val RELEASES_API = "https://api.github.com/repos/$OWNER/$REPO/releases?per_page=20"
-    const val RELEASES_PAGE = "https://github.com/$OWNER/$REPO/releases"
+    private const val BASE_RELEASES = "https://github.com/$OWNER/$REPO/releases"
+    // All endpoints below are served directly by GitHub Web/CDN and avoid the 60 req/hr api.github.com limit.
+    private const val LATEST_MANIFEST_URL = "$BASE_RELEASES/latest/download/update.json"
+    private const val LATEST_REDIRECT_URL = "$BASE_RELEASES/latest"
+    private const val RELEASES_ATOM_URL = "$BASE_RELEASES.atom"
+    const val RELEASES_PAGE = BASE_RELEASES
 
     private val VERSION_CODE_REGEX = Regex("""versionCode\s+(\d+)""", RegexOption.IGNORE_CASE)
+    private val TAG_IN_URL_REGEX = Regex("""/releases/tag/([^/?#]+)""")
 
     val flow = MutableStateFlow(UpdateUi())
     @Volatile var autoChecked = false
@@ -97,8 +105,8 @@ object Updater {
             @Suppress("DEPRECATION")
             ctx.packageManager.getPackageInfo(ctx.packageName, 0)
         }
-        info.versionName ?: "3.3"
-    }.getOrDefault("3.3")
+        info.versionName ?: "3.4"
+    }.getOrDefault("3.4")
 
     fun currentVersionCode(ctx: Context): Int = runCatching {
         val info = if (Build.VERSION.SDK_INT >= 33) {
@@ -147,7 +155,8 @@ object Updater {
     }
 
     /**
-     * Checks GitHub Releases for a newer version.
+     * Checks GitHub Releases for a newer version without hitting api.github.com's strict rate limit.
+     * Order: (1) release asset `update.json` on CDN -> (2) `releases.atom` feed -> (3) `releases/latest` 302 redirect.
      * When [fromSmartLaunch] is true, shows the update dialog ONLY if a newer version is found and stays quiet otherwise.
      */
     suspend fun checkForUpdates(ctx: Context, fromSmartLaunch: Boolean = false) {
@@ -166,18 +175,14 @@ object Updater {
         flow.update { it.copy(checking = true, error = false, message = "Checking for updates…") }
 
         val result = withContext(Dispatchers.IO) {
-            runCatching {
-                val body = httpGet(ctx, LATEST_API)
-                val info = parseRelease(JSONObject(body))
-                latestCache(ctx).writeText(body)
-                info
-            }
+            runCatching { fetchLatestRelease(ctx) }
         }
 
         result.onSuccess { rel ->
             val now = System.currentTimeMillis()
             Prefs.setLastUpdateCheck(ctx, now)
             Prefs.setLastLatestTag(ctx, rel.tag)
+            runCatching { latestCache(ctx).writeText(toJson(rel).toString()) }
             val newer = isNewer(rel, localName, localCode)
             flow.update {
                 it.copy(
@@ -223,9 +228,10 @@ object Updater {
         flow.update { it.copy(historyLoading = true, historyError = "") }
         val result = withContext(Dispatchers.IO) {
             runCatching {
-                val body = httpGet(ctx, RELEASES_API)
-                val list = parseReleases(body)
-                historyCache(ctx).writeText(body)
+                val xml = httpGet(ctx, RELEASES_ATOM_URL, "application/atom+xml, application/xml, text/xml")
+                val list = parseAtomFeed(xml)
+                if (list.isEmpty()) error("No releases found")
+                historyCache(ctx).writeText(toJsonArray(list).toString())
                 list
             }
         }
@@ -243,6 +249,82 @@ object Updater {
             }
         }
     }
+
+    private fun fetchLatestRelease(ctx: Context): ReleaseInfo {
+        // 1) Try CDN update.json attached directly to the latest GitHub Release (zero API rate limit).
+        val manifest = runCatching {
+            val body = httpGet(ctx, LATEST_MANIFEST_URL, "application/json")
+            parseRelease(JSONObject(body)).also {
+                if (it.tag.isBlank()) error("Invalid update manifest")
+            }
+        }.getOrNull()
+        if (manifest != null) return manifest
+
+        // 2) Fallback to GitHub's public releases Atom feed (also zero API rate limit).
+        val fromAtom = runCatching {
+            val xml = httpGet(ctx, RELEASES_ATOM_URL, "application/atom+xml, application/xml, text/xml")
+            parseAtomFeed(xml).firstOrNull()?.let { rel ->
+                if (rel.apkSize <= 0L && rel.apkUrl.isNotBlank()) {
+                    rel.copy(apkSize = fetchContentLength(ctx, rel.apkUrl))
+                } else rel
+            }
+        }.getOrNull()
+        if (fromAtom != null) return fromAtom
+
+        // 3) Final fallback: read the 302 Location header from /releases/latest (also zero API rate limit).
+        val tag = fetchLatestTagByRedirect(ctx)
+        val clean = tag.trim().removePrefix("v").removePrefix("V")
+        val apkName = "JobTracker-v$clean.apk"
+        val apkUrl = "$BASE_RELEASES/download/$tag/$apkName"
+        val size = fetchContentLength(ctx, apkUrl)
+        return ReleaseInfo(
+            tag = tag,
+            name = "Job Tracker $tag",
+            body = "Tap Download & Update to install Job Tracker $tag.",
+            publishedAt = "",
+            htmlUrl = "$BASE_RELEASES/tag/$tag",
+            apkUrl = apkUrl,
+            apkName = apkName,
+            apkSize = size,
+            versionCode = null
+        )
+    }
+
+    private fun fetchLatestTagByRedirect(ctx: Context): String {
+        val c = (URL(LATEST_REDIRECT_URL).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15000
+            readTimeout = 15000
+            instanceFollowRedirects = false
+            setRequestProperty("User-Agent", "JobTracker-Android/${currentVersionName(ctx)}")
+        }
+        return try {
+            val code = c.responseCode
+            val loc = c.getHeaderField("Location").orEmpty()
+            val match = TAG_IN_URL_REGEX.find(loc)?.groupValues?.getOrNull(1)
+            when {
+                !match.isNullOrBlank() -> Uri.decode(match)
+                code == 404 -> error("No published release found")
+                else -> error("Server returned $code")
+            }
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    private fun fetchContentLength(ctx: Context, url: String): Long = runCatching {
+        val c = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "HEAD"
+            connectTimeout = 8000
+            readTimeout = 8000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "JobTracker-Android/${currentVersionName(ctx)}")
+        }
+        try {
+            if (c.responseCode in 200..299) c.contentLengthLong.coerceAtLeast(0L) else 0L
+        } finally {
+            c.disconnect()
+        }
+    }.getOrDefault(0L)
 
     fun dismissDialog() {
         flow.update { it.copy(dialogVisible = false, downloadError = "") }
@@ -377,22 +459,114 @@ object Updater {
         return 0
     }
 
-    private fun httpGet(ctx: Context, url: String): String {
+    private fun httpGet(ctx: Context, url: String, accept: String): String {
         val c = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15000
             readTimeout = 20000
-            setRequestProperty("Accept", "application/vnd.github+json")
+            instanceFollowRedirects = true
+            setRequestProperty("Accept", accept)
             setRequestProperty("User-Agent", "JobTracker-Android/${currentVersionName(ctx)}")
         }
         return try {
             val code = c.responseCode
-            if (code == 404) error("No published release found")
-            if (code == 403) error("GitHub rate limit reached")
+            if (code == 404) error("Not found")
+            if (code == 429) error("Too many requests, try again shortly")
             if (code != 200) error("Server returned $code")
             c.inputStream.bufferedReader().readText()
         } finally {
             c.disconnect()
         }
+    }
+
+    private fun parseAtomFeed(xml: String): List<ReleaseInfo> {
+        val list = mutableListOf<ReleaseInfo>()
+        val parser = Xml.newPullParser().apply {
+            setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+            setInput(StringReader(xml))
+        }
+        var inEntry = false
+        var currentTag = ""
+        var title = ""
+        var link = ""
+        var updated = ""
+        var content = ""
+        var event = parser.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            when (event) {
+                XmlPullParser.START_TAG -> {
+                    val name = parser.name
+                    if (name == "entry") {
+                        inEntry = true
+                        title = ""; link = ""; updated = ""; content = ""
+                    } else if (inEntry) {
+                        currentTag = name
+                        if (name == "link") {
+                            val href = parser.getAttributeValue(null, "href").orEmpty()
+                            if (href.isNotBlank()) link = href
+                        }
+                    }
+                }
+                XmlPullParser.TEXT -> {
+                    if (inEntry) {
+                        val txt = parser.text.orEmpty()
+                        when (currentTag) {
+                            "title" -> title += txt
+                            "updated" -> updated += txt
+                            "content" -> content += txt
+                        }
+                    }
+                }
+                XmlPullParser.END_TAG -> {
+                    if (parser.name == "entry" && inEntry) {
+                        inEntry = false
+                        val tag = TAG_IN_URL_REGEX.find(link)?.groupValues?.getOrNull(1)?.let { Uri.decode(it) }.orEmpty()
+                        if (tag.isNotBlank()) {
+                            val plainBody = stripHtml(content)
+                            val cleanVer = tag.trim().removePrefix("v").removePrefix("V")
+                            val apkName = "JobTracker-v$cleanVer.apk"
+                            val apkUrl = "$BASE_RELEASES/download/$tag/$apkName"
+                            val verCode = VERSION_CODE_REGEX.find(plainBody)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                            list.add(
+                                ReleaseInfo(
+                                    tag = tag,
+                                    name = title.trim().ifBlank { "Job Tracker $tag" },
+                                    body = plainBody,
+                                    publishedAt = updated.trim(),
+                                    htmlUrl = link.trim().ifBlank { "$BASE_RELEASES/tag/$tag" },
+                                    apkUrl = apkUrl,
+                                    apkName = apkName,
+                                    apkSize = 0L,
+                                    versionCode = verCode
+                                )
+                            )
+                        }
+                    }
+                    if (inEntry && parser.name == currentTag) currentTag = ""
+                }
+            }
+            event = parser.next()
+        }
+        return list
+    }
+
+    private fun stripHtml(raw: String): String = runCatching {
+        Html.fromHtml(raw, Html.FROM_HTML_MODE_COMPACT).toString().trim()
+    }.getOrDefault(raw.replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim())
+
+    private fun toJson(r: ReleaseInfo): JSONObject = JSONObject().apply {
+        put("tag_name", r.tag)
+        put("name", r.name)
+        put("body", r.body)
+        put("published_at", r.publishedAt)
+        put("html_url", r.htmlUrl)
+        put("apkUrl", r.apkUrl)
+        put("apkName", r.apkName)
+        put("apkSize", r.apkSize)
+        if (r.versionCode != null) put("versionCode", r.versionCode)
+    }
+
+    private fun toJsonArray(list: List<ReleaseInfo>): JSONArray = JSONArray().apply {
+        list.forEach { put(toJson(it)) }
     }
 
     private fun parseReleases(json: String): List<ReleaseInfo> {
@@ -407,29 +581,41 @@ object Updater {
     private fun parseRelease(o: JSONObject): ReleaseInfo {
         val tag = o.optString("tag_name")
         val body = o.optString("body")
-        val assets = o.optJSONArray("assets")
-        var apkUrl = ""
-        var apkName = ""
-        var apkSize = 0L
-        if (assets != null) {
-            for (i in 0 until assets.length()) {
-                val a = assets.optJSONObject(i) ?: continue
-                val name = a.optString("name")
-                if (name.endsWith(".apk", ignoreCase = true)) {
-                    apkUrl = a.optString("browser_download_url")
-                    apkName = name
-                    apkSize = a.optLong("size", 0L)
-                    break
+        var apkUrl = o.optString("apkUrl")
+        var apkName = o.optString("apkName")
+        var apkSize = o.optLong("apkSize", 0L)
+
+        // Backwards compatible with older cached GitHub API responses containing an "assets" array.
+        if (apkUrl.isBlank()) {
+            val assets = o.optJSONArray("assets")
+            if (assets != null) {
+                for (i in 0 until assets.length()) {
+                    val a = assets.optJSONObject(i) ?: continue
+                    val name = a.optString("name")
+                    if (name.endsWith(".apk", ignoreCase = true)) {
+                        apkUrl = a.optString("browser_download_url")
+                        apkName = name
+                        apkSize = a.optLong("size", 0L)
+                        break
+                    }
                 }
             }
         }
-        val code = VERSION_CODE_REGEX.find(body)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        if (apkUrl.isBlank() && tag.isNotBlank()) {
+            val clean = tag.trim().removePrefix("v").removePrefix("V")
+            apkName = apkName.ifBlank { "JobTracker-v$clean.apk" }
+            apkUrl = "$BASE_RELEASES/download/$tag/$apkName"
+        }
+
+        val code = if (o.has("versionCode") && !o.isNull("versionCode")) o.optInt("versionCode").takeIf { it > 0 }
+        else VERSION_CODE_REGEX.find(body)?.groupValues?.getOrNull(1)?.toIntOrNull()
+
         return ReleaseInfo(
             tag = tag,
             name = o.optString("name").ifBlank { "Job Tracker $tag" },
             body = body.trim(),
             publishedAt = o.optString("published_at"),
-            htmlUrl = o.optString("html_url").ifBlank { RELEASES_PAGE },
+            htmlUrl = o.optString("html_url").ifBlank { if (tag.isNotBlank()) "$BASE_RELEASES/tag/$tag" else RELEASES_PAGE },
             apkUrl = apkUrl,
             apkName = apkName,
             apkSize = apkSize,

@@ -45,6 +45,7 @@ private const val PAGE = "$SITE/jobs?orgid=1&keyword="
 
 private class Post(val id: Int, val title: String)
 private class Org(val name: String, val posts: List<Post>)
+private data class PickedPost(val org: Org, val post: Post, val details: JSONObject?)
 
 private fun get(u: String): String {
     val c = URL(u).openConnection() as HttpURLConnection
@@ -67,11 +68,28 @@ private fun parse(json: String): List<Org> {
     }.filter { it.posts.isNotEmpty() }
 }
 
-private fun JSONObject.text(k: String) = if (isNull(k)) "" else optString(k)
+private fun JSONObject.text(k: String) = if (isNull(k)) "" else optString(k).trim()
+
+private fun normalizeVacancy(d: JSONObject?): String {
+    if (d == null || d.optBoolean("vacancy_not_specific", false)) return ""
+    val raw = d.text("vacancy")
+    return if (raw.equals("not given", true) || raw.equals("null", true)) "" else raw
+}
+
+private fun normalizeDeadlineDate(d: JSONObject?): String {
+    val raw = d?.text("deadline_date").orEmpty()
+    if (raw.isEmpty() || raw.equals("not given", true) || raw.equals("null", true)) return ""
+    return runCatching {
+        java.time.Instant.parse(raw).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString()
+    }.getOrElse {
+        val datePart = raw.take(10)
+        if (Regex("""^\d{4}-\d{2}-\d{2}$""").matches(datePart)) datePart else ""
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun GovtJobsPage(onOpen: (String) -> Unit, onSave: (String, String) -> Unit) {
+fun GovtJobsPage(onOpen: (String) -> Unit, onSave: (Job) -> Unit) {
     val ctx = LocalContext.current
     val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()
@@ -81,7 +99,7 @@ fun GovtJobsPage(onOpen: (String) -> Unit, onSave: (String, String) -> Unit) {
     var status by remember { mutableStateOf("Loading…") }
     var isRefreshing by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf("") }
-    var picked by remember { mutableStateOf<Pair<Post, JSONObject?>?>(null) }
+    var picked by remember { mutableStateOf<PickedPost?>(null) }
     val cache = remember { File(ctx.filesDir, "govt_jobs.json") }
     val pullState = rememberPullToRefreshState()
 
@@ -258,14 +276,16 @@ fun GovtJobsPage(onOpen: (String) -> Unit, onSave: (String, String) -> Unit) {
                                                     .clip(RoundedCornerShape(10.dp))
                                                     .background(cs.surface.copy(alpha = 0.55f))
                                                     .clickable {
-                                                        picked = p to null
+                                                        picked = PickedPost(o, p, null)
                                                         scope.launch {
                                                             val d = withContext(Dispatchers.IO) {
                                                                 runCatching {
                                                                     JSONObject(get("$API/public-details?id=${p.id}")).getJSONObject("details")
                                                                 }.getOrNull()
                                                             }
-                                                            if (picked?.first == p) picked = p to (d ?: JSONObject())
+                                                            if (picked?.post == p && picked?.org == o) {
+                                                                picked = PickedPost(o, p, d ?: JSONObject())
+                                                            }
                                                         }
                                                     }
                                                     .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -299,13 +319,20 @@ fun GovtJobsPage(onOpen: (String) -> Unit, onSave: (String, String) -> Unit) {
         }
     }
 
-    picked?.let { (p, d) ->
+    picked?.let { (org, p, d) ->
         val file = d?.text("advertisement_file").orEmpty()
         val circular = if (file.isEmpty() || file.startsWith("http")) file else "$SITE/media/" + file.removePrefix("/").removePrefix("media/")
         val site = d?.text("application_site").orEmpty().let { if (it.isEmpty()) PAGE else if (it.startsWith("http")) it else "https://$it" }
+        val vacancy = normalizeVacancy(d)
+        val deadline = normalizeDeadlineDate(d)
         AlertDialog(
             onDismissRequest = { picked = null },
-            title = { Text(p.title, fontWeight = FontWeight.Bold) },
+            title = {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(p.title, fontWeight = FontWeight.Bold)
+                    Text(org.name, fontSize = 12.sp, color = cs.onSurfaceVariant, fontWeight = FontWeight.Normal)
+                }
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (d == null) {
@@ -317,8 +344,8 @@ fun GovtJobsPage(onOpen: (String) -> Unit, onSave: (String, String) -> Unit) {
                             Text("Loading details…", color = cs.onSurfaceVariant, fontSize = 13.sp)
                         }
                     } else {
-                        Text("Vacancy: " + d.text("vacancy").ifEmpty { "Not given" }, fontSize = 14.sp)
-                        Text("Deadline: " + d.text("deadline_date").take(10).ifEmpty { "Not given" }, fontSize = 14.sp)
+                        Text("Vacancy: " + vacancy.ifEmpty { "Not given" }, fontSize = 14.sp)
+                        Text("Deadline: " + deadline.ifEmpty { "Not given" }, fontSize = 14.sp)
                     }
                     if (circular.isNotEmpty()) {
                         JvOutlinedButton(
@@ -327,9 +354,21 @@ fun GovtJobsPage(onOpen: (String) -> Unit, onSave: (String, String) -> Unit) {
                         ) { Text("Download circular") }
                     }
                     JvOutlinedButton(
-                        onClick = { picked = null; onSave(p.title, site) },
+                        enabled = d != null,
+                        onClick = {
+                            picked = null
+                            onSave(
+                                Job(
+                                    title = org.name.trim(),
+                                    position = p.title.trim(),
+                                    url = site.trim(),
+                                    vacancy = vacancy,
+                                    deadline = deadline
+                                )
+                            )
+                        },
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text("Save to Job Information") }
+                    ) { Text(if (d == null) "Loading job details…" else "Save to Job Information") }
                 }
             },
             confirmButton = {

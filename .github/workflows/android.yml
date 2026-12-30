@@ -41,16 +41,48 @@ jobs:
       - name: Build APK
         run: gradle assembleDebug --no-daemon
 
-      - name: Prepare versioned APK
+      - name: Prepare versioned APK and update manifest
+        env:
+          VER: ${{ steps.version.outputs.name }}
+          CODE: ${{ steps.version.outputs.code }}
+          REPO: ${{ github.repository }}
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk "dist/JobTracker-v${{ steps.version.outputs.name }}.apk"
+          APK_NAME="JobTracker-v${VER}.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "dist/${APK_NAME}"
+          export APK_NAME
+          export APK_SIZE=$(stat -c%s "dist/${APK_NAME}")
+          export PUB_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          python3 - <<'PY'
+          import json, os
+          ver = os.environ["VER"]
+          code = int(os.environ["CODE"])
+          repo = os.environ["REPO"]
+          apk_name = os.environ["APK_NAME"]
+          apk_size = int(os.environ["APK_SIZE"])
+          pub_at = os.environ["PUB_AT"]
+          data = {
+              "tag_name": f"v{ver}",
+              "name": f"Job Tracker v{ver}",
+              "body": f"Automated build of **Job Tracker v{ver}** (`versionCode {code}`).\n\nDownload **`{apk_name}`** below to install or update directly on Android.",
+              "published_at": pub_at,
+              "html_url": f"https://github.com/{repo}/releases/tag/v{ver}",
+              "apkUrl": f"https://github.com/{repo}/releases/download/v{ver}/{apk_name}",
+              "apkName": apk_name,
+              "apkSize": apk_size,
+              "versionCode": code,
+          }
+          with open("dist/update.json", "w") as f:
+              json.dump(data, f, indent=2)
+          PY
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: JobTracker-v${{ steps.version.outputs.name }}-APK
-          path: dist/JobTracker-v${{ steps.version.outputs.name }}.apk
+          path: |
+            dist/JobTracker-v${{ steps.version.outputs.name }}.apk
+            dist/update.json
 
       - name: Publish GitHub Release
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
@@ -62,6 +94,8 @@ jobs:
             Automated build of **Job Tracker v${{ steps.version.outputs.name }}** (`versionCode ${{ steps.version.outputs.code }}`).
 
             Download **`JobTracker-v${{ steps.version.outputs.name }}.apk`** below to install or update directly on Android.
-          files: dist/JobTracker-v${{ steps.version.outputs.name }}.apk
+          files: |
+            dist/JobTracker-v${{ steps.version.outputs.name }}.apk
+            dist/update.json
           fail_on_unmatched_files: true
           make_latest: "true"

@@ -429,7 +429,7 @@ fun App(
                     )
                     5 -> GovtJobsPage(
                         onOpen = { u -> BrowserState.openUrl(u); select(2) },
-                        onSave = { title, u -> previewJob = null; formJob = Job(title = title, url = u); select(1) }
+                        onSave = { prefilled -> previewJob = null; formJob = prefilled; select(1) }
                     )
                     2 -> BrowserPage(
                         jobs = jobs,
@@ -998,7 +998,9 @@ fun JobInfoPage(
         val fj = view.form
         val pj = view.preview
         if (fj != null) {
-            JobForm(fj, onCancel = { onOpenForm(null) }, onSave = onSave)
+            key(fj.id) {
+                JobForm(fj, onCancel = { onOpenForm(null) }, onSave = onSave)
+            }
         } else if (pj != null) {
             JobPreview(pj, onBack = { onPreview(null) }, onEdit = { onOpenForm(pj) }, onOpenInBrowser = { onOpenInBrowser(pj) })
         } else {

@@ -11,8 +11,8 @@ android {
         applicationId = "com.jobtracker.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 27
-        versionName = "3.3"
+        versionCode = 28
+        versionName = "3.4"
     }
 
     signingConfigs {
